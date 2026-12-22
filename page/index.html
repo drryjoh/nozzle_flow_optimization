@@ -1,0 +1,1007 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nozzle Flow Optimization</title>
+<style>
+/* Layout idea: one scrubber drives everything below it; flow field first, then the three line charts, then tables. */
+:root {
+  --page: #f5f6f8;
+  --surface: #ffffff;
+  --ink: #17191c;
+  --ink-2: #5f6670;
+  --grid: #e6e8eb;
+  --axis: #c0c4ca;
+  --accent: #257de0;
+  --border: rgba(16, 24, 40, 0.11);
+  --wash: rgba(37, 125, 224, 0.09);
+  --font-body: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-num: ui-monospace, "SF Mono", "Cascadia Mono", Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --page: #0c0d0f; --surface: #17191c; --ink: #eceef0; --ink-2: #9aa0a8;
+    --grid: #2b2e33; --axis: #474c53; --accent: #338ced;
+    --border: rgba(255, 255, 255, 0.11); --wash: rgba(51, 140, 237, 0.14);
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --page: #0c0d0f; --surface: #17191c; --ink: #eceef0; --ink-2: #9aa0a8;
+  --grid: #2b2e33; --axis: #474c53; --accent: #338ced;
+  --border: rgba(255, 255, 255, 0.11); --wash: rgba(51, 140, 237, 0.14);
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body { background: var(--page); color: var(--ink); font: 15px/1.5 var(--font-body); }
+main { max-width: 1180px; margin: 0 auto; padding: 28px 20px 56px; display: flex; flex-direction: column; gap: 18px; }
+.part[hidden] { display: none; }
+button[aria-pressed="true"] { background: var(--wash); border-color: var(--accent); font-weight: 600; }
+.part { scroll-margin-top: 90px; }
+.tabs { display: flex; flex-wrap: wrap; gap: 4px; border-bottom: 1px solid var(--axis); }
+.tabs button { border: 0; border-bottom: 3px solid transparent; border-radius: 6px 6px 0 0; padding: 9px 16px; background: none; color: var(--ink-2); font-weight: 600; }
+.tabs button[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--accent); }
+.part { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
+a { color: var(--accent); }
+h1 { font-size: 26px; line-height: 1.2; margin: 0; font-weight: 650; letter-spacing: -0.01em; text-wrap: balance; }
+h2 { font-size: 15px; margin: 0; font-weight: 650; }
+p { margin: 0; }
+.lede { color: var(--ink-2); max-width: 68ch; }
+.num { font-family: var(--font-num); font-variant-numeric: tabular-nums; }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 16px; min-width: 0; }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
+.stat .label { color: var(--ink-2); font-size: 13px; }
+.stat .value { font-size: 20px; font-weight: 600; margin-top: 2px; }
+.stat .sub { color: var(--ink-2); font-size: 13px; }
+
+.scrub { position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; gap: 12px 16px; }
+.scrub .buttons { display: flex; gap: 6px; }
+button { font: inherit; color: var(--ink); background: var(--surface); border: 1px solid var(--axis); border-radius: 7px; padding: 5px 12px; cursor: pointer; }
+button:hover { background: var(--wash); }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+#play, #nplay, #fplay { min-width: 74px; background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+#slider, #nslider, #fslider { flex: 1 1 260px; min-width: 180px; accent-color: var(--accent); }
+.readout { display: flex; flex-wrap: wrap; gap: 6px 18px; align-items: baseline; flex: 1 1 100%; font-size: 14px; }
+.readout span.k { color: var(--ink-2); margin-right: 5px; }
+.pill { font-size: 12px; font-weight: 600; border-radius: 999px; padding: 1px 10px; border: 1px solid var(--accent); }
+.pill.acc { background: var(--accent); color: #fff; }
+.pill.trial { color: var(--ink); border-color: var(--axis); border-style: dashed; }
+
+.head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 6px 16px; margin-bottom: 8px; }
+.note { color: var(--ink-2); font-size: 13px; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 16px; color: var(--ink-2); font-size: 13px; align-items: center; }
+.legend i { display: inline-block; width: 22px; height: 0; border-top: 2px solid var(--ink); vertical-align: middle; margin-right: 6px; }
+.legend i.dash { border-top-style: dashed; }
+.legend i.dot { width: 9px; height: 9px; border-radius: 50%; border: 2px solid var(--accent); }
+.legend i.fill { background: var(--accent); }
+#field, .nfield, .tfield { display: block; width: 100%; touch-action: pan-y; }
+.cbar { display: flex; align-items: center; gap: 8px; color: var(--ink-2); font-size: 13px; }
+.cbar .ramp { width: 160px; height: 10px; border-radius: 3px; }
+.grid3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 12px; }
+.grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 12px; }
+.plot svg { display: block; width: 100%; height: auto; }
+.plot text { fill: var(--ink-2); font: 12px var(--font-body); }
+.tablewrap { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: 13.5px; }
+th, td { text-align: right; padding: 5px 10px; border-bottom: 1px solid var(--grid); white-space: nowrap; }
+th { color: var(--ink-2); font-weight: 600; }
+th:first-child, td:first-child { text-align: left; }
+table.def th { vertical-align: top; width: 170px; color: var(--ink); }
+table.def td { text-align: left; white-space: normal; color: var(--ink-2); }
+#tip { position: fixed; z-index: 20; pointer-events: none; background: var(--surface); color: var(--ink); border: 1px solid var(--border);
+  border-radius: 8px; padding: 7px 10px; font-size: 13px; box-shadow: 0 6px 20px rgba(0,0,0,0.16); display: none; max-width: 260px; }
+#tip .t { color: var(--ink-2); margin-bottom: 3px; }
+#tip .r { display: flex; justify-content: space-between; gap: 14px; }
+#tip .r b { font-family: var(--font-num); font-weight: 600; }
+#tip .r span { color: var(--ink-2); }
+#err { color: var(--ink); }
+.prob { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 14px 22px; align-items: center; margin: 6px 0 16px; padding: 16px 18px;
+  background: var(--page); border: 1px solid var(--border); border-radius: 8px; }
+.prob .pl { color: var(--ink-2); font-size: 12px; font-weight: 650; letter-spacing: 0.06em; text-transform: uppercase; }
+.prob .pm { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 22px; min-width: 0; overflow-x: auto; overflow-y: hidden; padding: 2px 0;
+  font-family: "Cambria Math", "STIX Two Math", Cambria, Georgia, serif; font-size: 17px; }
+.prob .pn { font-family: var(--font-body); font-size: 13px; color: var(--ink-2); }
+.prob .katex { font-size: 1.12em; }
+@media (max-width: 560px) { .prob { grid-template-columns: 1fr; gap: 4px; } .prob .pm { margin-bottom: 10px; } }
+</style>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css">
+</head>
+<body>
+<main>
+  <nav class="tabs" role="tablist" aria-label="Optimization runs">
+    <button type="button" role="tab" id="tab-family" aria-controls="family" aria-selected="true">Nozzle: paper's design family</button>
+    <button type="button" role="tab" id="tab-nozzle" aria-controls="nozzle" aria-selected="false">Nozzle: free-form wall</button>
+    <button type="button" role="tab" id="tab-pipe" aria-controls="pipe" aria-selected="false">Pipe: inverse design test</button>
+  </nav>
+  <div class="part" id="family" role="tabpanel" aria-labelledby="tab-family">
+  <header style="display:flex;flex-direction:column;gap:8px">
+    <h1>Nozzle optimization in the paper's design family</h1>
+    <p class="lede">Same nozzle and Score as Li et al. (2025), with the wall built exactly as in the paper: one circular arc through the inlet corner, a mid-length point and the throat corner. Inlet length, inlet angle and mid-length diameter are optimized. Press Play to follow the flow field and the particle trajectories through the optimization.</p>
+  </header>
+
+  <section class="stats" id="fstats"></section>
+
+  <section class="card">
+    <div class="head"><h2>Optimization problem</h2><span class="note">objective and design family as in the paper</span></div>
+    <div class="prob">
+      <div class="pl">maximize</div><div class="pm"><span data-tex="\mathrm{Score}(\mathbf{x}) \;=\; \frac{A_{\mathrm{total}}}{A_{\mathrm{focus}}}\;\frac{\displaystyle\int_{\log d_{p,\mathrm{lo}}}^{\log d_{p,\mathrm{hi}}} P\;\mathrm{d}\log d_p}{\displaystyle\int_{\log d_{p,\mathrm{lo}}}^{\log d_{p,\mathrm{hi}}} \mathrm{d}\log d_p}">Score(x) = (A_total / A_focus) · ∫ P d log d_p / ∫ d log d_p</span><span class="pn">the paper's Eq. (1); A<sub>total</sub>/A<sub>focus</sub> = 10, d<sub>p</sub> from 100 nm to 10 µm</span></div>
+      <div class="pl">where</div><div class="pm"><span data-tex="P(d_p) \;=\; \left(\frac{2\,r_f}{d_{\mathrm{in}}}\right)^{2}">P(d_p) = (2 r_f / d_in)²</span><span class="pn">r<sub>f</sub>: the inlet radius inside which particles leave within r ≤ √0.1 R<sub>n</sub> without touching the wall</span></div>
+      <div class="pl">design variables</div><div class="pm"><span data-tex="\mathbf{x} \;=\; (L_{\mathrm{in}},\;\theta,\;d_c)">x = (L_in, θ, d_c)</span><span class="pn">inlet length, inlet half-angle, diameter at mid-length</span></div>
+      <div class="pl">subject to</div><div class="pm"><span data-tex="\mathbf{R}(\mathbf{q},\mathbf{x}) \;=\; \mathbf{0}">R(q, x) = 0</span><span class="pn">steady flow equations, solved at every design</span></div>
+      <div class="pl">ranges</div><div class="pm"><span data-tex="1\ \mathrm{mm} \,\le\, L_{\mathrm{in}} \,\le\, 20\ \mathrm{mm}">1 mm ≤ L_in ≤ 20 mm</span></div>
+      <div class="pl"></div><div class="pm"><span data-tex="20^{\circ} \,\le\, \theta \,\le\, 58^{\circ}">20° ≤ θ ≤ 58°</span><span class="pn">a second set of runs lowers the bound to 5°</span></div>
+      <div class="pl"></div><div class="pm"><span data-tex="0^{\circ} \,\le\, \varphi_{\mathrm{wall}}(z) \,\le\, 60^{\circ} \quad \text{along the arc}">0° ≤ φ_wall(z) ≤ 60° along the arc</span><span class="pn">this bounds d<sub>c</sub></span></div>
+    </div>
+    <div class="tablewrap"><table class="def">
+      <tr><th>Wall</th><td>The paper's rule (Supporting Information, section 1): the circle through r<sub>1</sub> = (d<sub>n</sub>/2, throat entrance), r<sub>2</sub> = (d<sub>in</sub>/2, inlet) and r<sub>3</sub> = (d<sub>c</sub>/2, mid-length), with d<sub>in</sub> = 2(L<sub>in</sub> tan θ + R<sub>n</sub>). The curvature has one sign: concave, straight or convex.</td></tr>
+      <tr><th>Mid-length ratio κ</th><td>The page reports d<sub>c</sub> as κ = (d<sub>c</sub> − d<sub>n</sub>) / (d<sub>in</sub> − d<sub>n</sub>). κ = 0.5 is the straight cone, κ &lt; 0.5 is concave (flat near the throat, steep at the inlet, as in the paper's Fig. 1), κ &gt; 0.5 is convex.</td></tr>
+      <tr><th>Model</th><td>Compressible laminar flow, 1.2 standard L/min of air in, 68 kPa out, 160 × 28 cells. Particles of unit density with Stokes drag, slip and Reynolds-number corrections. Gradients from the discrete adjoint; optimizer L-BFGS-B, alone or after Bayesian optimization.</td></tr>
+    </table></div>
+  </section>
+
+  <section class="card scrub" aria-label="Step through the optimization">
+    <div class="buttons" role="group" aria-label="Run shown below" style="flex:1 1 100%">
+      <button id="frun1" type="button" aria-pressed="true">Best overall: gradient polish after BO (θ ≥ 5°)</button>
+      <button id="frun0" type="button" aria-pressed="false">Gradient only from Case 10 (θ ≥ 20°)</button>
+    </div>
+    <div class="buttons">
+      <button id="fplay" type="button">Play</button>
+      <button id="fprev" type="button" aria-label="Previous design">‹</button>
+      <button id="fnext" type="button" aria-label="Next design">›</button>
+    </div>
+    <input id="fslider" type="range" min="1" max="1" step="1" value="1" aria-label="Design number">
+    <div class="readout" id="freadout"></div>
+  </section>
+
+  <section class="card">
+    <div class="head">
+      <h2>Particle trajectories at the selected design</h2>
+      <div class="buttons" role="group" aria-label="Trajectory view">
+        <button id="fzfull" type="button" aria-pressed="true">Whole nozzle</button>
+        <button id="fzthroat" type="button" aria-pressed="false">Throat close-up</button>
+      </div>
+    </div>
+    <div class="legend" style="margin-bottom:6px">
+      <span><i class="fill" style="border-color:var(--accent)"></i>focused at the exit</span>
+      <span><i class="dash" style="border-color:var(--ink-2)"></i>leaves outside the focus radius</span>
+      <span><i style="border-color:#d9483b"></i>deposits on the wall</span>
+      <span><i style="border-top:1px dotted var(--ink)"></i>focus radius √0.1 R<sub>n</sub></span>
+    </div>
+    <div class="grid3">
+      <div><p class="note" id="ftl0"></p><canvas class="tfield" id="ft0" role="img" aria-label="Trajectories of 100 nm particles"></canvas></div>
+      <div><p class="note" id="ftl1"></p><canvas class="tfield" id="ft1" role="img" aria-label="Trajectories of 1 µm particles"></canvas></div>
+      <div><p class="note" id="ftl2"></p><canvas class="tfield" id="ft2" role="img" aria-label="Trajectories of 10 µm particles"></canvas></div>
+    </div>
+    <p class="note" style="margin-top:6px">Radius is stretched relative to length. Flow is left to right; 0 mm is the throat entrance.</p>
+  </section>
+
+  <section class="card">
+    <div class="head">
+      <h2>Mach number at the selected design</h2>
+      <div class="cbar"><span>Mach</span><span class="num">0</span><div class="ramp" id="framp"></div><span class="num">1</span></div>
+    </div>
+    <canvas class="nfield" id="ff" role="img" aria-label="Mach number in the nozzle at the selected design, upper half, with the Case 10 wall for reference"></canvas>
+    <div class="legend" style="margin-top:8px"><span><i></i>wall</span><span><i class="dash" style="border-color:var(--ink-2)"></i>Case 10 wall</span><span>Upper half, drawn to scale.</span></div>
+  </section>
+
+  <section class="grid3">
+    <div class="card">
+      <div class="head"><h2>Focused fraction P by particle size</h2></div>
+      <div class="legend"><span><i style="border-top-width:5px"></i>best of this run</span><span><i class="fill" style="border-color:var(--accent)"></i>selected</span><span><i class="dash" style="border-color:var(--ink-2)"></i>Case 10</span></div>
+      <div class="plot" id="fpplot"></div>
+    </div>
+    <div class="card">
+      <div class="head"><h2>Score at every design tried</h2></div>
+      <div class="legend"><span><i class="fill" style="border-color:var(--accent)"></i>new best</span><span><i class="dot"></i>trial steps</span></div>
+      <div class="plot" id="fsplot"></div>
+    </div>
+    <div class="card">
+      <div class="head"><h2>Design variables</h2></div>
+      <div class="tablewrap"><table id="fvtable"></table></div>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="head"><h2>Global search: Bayesian optimization, then gradient</h2><span class="note">does a better design exist elsewhere in the family?</span></div>
+    <div class="tablewrap"><table id="fruns"></table></div>
+    <div class="legend" style="margin:12px 0 4px"><span><i class="dot" style="background:var(--accent)"></i>chosen by the Bayesian optimizer</span><span><i class="dot"></i>space-filling and known designs</span><span>112 designs searched.</span></div>
+    <div class="grid3">
+      <div><p class="note">Score against inlet half-angle θ</p><div class="plot" id="fbo1"></div></div>
+      <div><p class="note">Score against mid-length ratio κ</p><div class="plot" id="fbo2"></div></div>
+      <div><p class="note">Score against inlet length L<sub>in</sub></p><div class="plot" id="fbo3"></div></div>
+    </div>
+    <ul class="lede" style="margin:8px 0 0;padding-left:20px;max-width:90ch;font-size:14px">
+      <li>No second region was found. Every design above 5.7 lies on one ridge: θ about 16° to 24°, a nearly straight wall (κ 0.44 to 0.53), inlet length 5 to 16 mm.</li>
+      <li>The five results differ by less than 0.1 and the Score is rough at about 0.03, so they are one plateau near 5.8, about 0.3 above Case 10.</li>
+    </ul>
+  </section>
+
+  <section class="card">
+    <div class="head"><h2>Check against the paper's trends</h2><span class="note">one parameter varied at a time from Case 10 (L<sub>in</sub> 5 mm, θ 20°, straight)</span></div>
+    <div class="grid3" style="margin-top:6px">
+      <div><p class="note">Score against inlet half-angle θ, straight cones</p><div class="plot" id="fsw1"></div></div>
+      <div><p class="note">Score against mid-length ratio κ</p><div class="plot" id="fsw2"></div></div>
+      <div><p class="note">Score against inlet length L<sub>in</sub>, straight cones</p><div class="plot" id="fsw3"></div></div>
+    </div>
+    <p class="note" style="margin-top:6px">The Score falls as the angle increases, and the straight wall beats both curved ones at these coarse steps. Both agree with the paper.</p>
+  </section>
+
+  <section class="card">
+    <h2 style="margin-bottom:6px">Notes</h2>
+    <ul class="lede" style="margin:0;padding-left:20px;max-width:80ch">
+      <li>The optimum agrees with the paper: a small angle (17° to 20°) and a nearly straight wall. Case 10 was already close to the best of this family.</li>
+      <li>The paper's best Score is Case 10, about 5.85. This model gives 5.51 for the same nozzle, so the optimized 5.85 is a gain of about 0.3 on this model's own scale.</li>
+      <li>The gain comes from fewer 6 to 8 µm particles overshooting the axis.</li>
+      <li>Still open: the drag law is not the one the paper uses, and at 1.2 L/min this solver gives 124 kPa at the inlet where the paper shows about 102 kPa.</li>
+    </ul>
+  </section>
+  <p id="ferr" class="note"></p>
+  </div>
+
+  <div class="part" id="nozzle" role="tabpanel" aria-labelledby="tab-nozzle" hidden>
+  <header style="display:flex;flex-direction:column;gap:8px">
+    <h1>Nozzle optimization with a free-form wall</h1>
+    <p class="lede">The converging section of the virtual-impactor nozzle of Li et al. (2025) was reshaped to raise the paper's focusing Score. Starting from Case 10, L-BFGS-B with the discrete-adjoint gradient changed ten variables: eight wall-shape values, the converging length and the cone half-angle. Drag the slider or press Play to step through every evaluation: the flow field, wall shape and focusing curve all follow it.</p>
+    <p class="note">Compressible laminar flow at the paper's stated 1.2 standard L/min and 68 kPa outlet, 160 × 28 cells. The particle drag law is a stand-in, not the one the paper uses (see the notes below). This run came first; its wall shapes lie outside the paper's design family, so compare with the paper using the first tab.</p>
+  </header>
+
+  <section class="stats" id="nstats"></section>
+
+  <section class="card">
+    <div class="head"><h2>Optimization problem</h2><span class="note">as run</span></div>
+    <div class="prob">
+      <div class="pl">maximize</div><div class="pm"><span data-tex="J(\mathbf{x}) \;=\; \mathrm{Score}_{\varepsilon}(\mathbf{q},\mathbf{x}) \;-\; 500\,\cdot\,\frac{1}{N}\sum_{i=1}^{N}\max\!\bigl(0,\;\varphi_i(\mathbf{x})-\tfrac{\pi}{4}\bigr)^{2}">J(x) = Score_ε(q, x) − 500 · mean_i max(0, φ_i(x) − π/4)²</span><span class="pn">smoothed Score minus the wall-angle penalty; φ<sub>i</sub> is the wall angle of segment i, in radians</span></div>
+      <div class="pl">where</div><div class="pm"><span data-tex="\mathrm{Score} \;=\; \frac{10}{\ln 100}\int_{0.1\,\mu\mathrm{m}}^{10\,\mu\mathrm{m}} P(d_p)\;\mathrm{d}\ln d_p">Score = 10 / ln 100 · ∫ P(d_p) d ln d_p, from 0.1 to 10 µm</span><span class="pn">P(d<sub>p</sub>) is the focused fraction at diameter d<sub>p</sub></span></div>
+      <div class="pl">design variables</div><div class="pm"><span data-tex="\mathbf{x} \;=\; (\alpha_1,\,\dots,\,\alpha_8,\;L_{\mathrm{in}},\;\theta)">x = (α_1, …, α_8, L_in, θ)</span><span class="pn">eight wall-shape values, converging length, cone half-angle</span></div>
+      <div class="pl">subject to</div><div class="pm"><span data-tex="\mathbf{R}(\mathbf{q},\mathbf{x}) \;=\; \mathbf{0}">R(q, x) = 0</span><span class="pn">steady flow equations, solved at every design</span></div>
+      <div class="pl">ranges</div><div class="pm"><span data-tex="-2 \,\le\, \alpha_k \,\le\, 2, \qquad k = 1,\dots,8">−2 ≤ α_k ≤ 2, k = 1…8</span></div>
+      <div class="pl"></div><div class="pm"><span data-tex="1\ \mathrm{mm} \,\le\, L_{\mathrm{in}} \,\le\, 20\ \mathrm{mm}">1 mm ≤ L_in ≤ 20 mm</span></div>
+      <div class="pl"></div><div class="pm"><span data-tex="10^{\circ} \,\le\, \theta \,\le\, 50^{\circ}">10° ≤ θ ≤ 50°</span></div>
+    </div>
+    <div class="tablewrap"><table class="def">
+      <tr><th>Score</th><td>The paper's definition: 10 × the average over log particle diameter, 0.1 to 10 µm, of P(d<sub>p</sub>). P is the fraction of particles, released uniformly over the inlet area, that leave the throat within √0.1 of the throat radius without touching a wall. 20 diameters and 64 particles per diameter during the optimization. A perfect nozzle scores 10.</td></tr>
+      <tr><th>Smoothed Score<sub>ε</sub></th><td>The two yes/no tests (inside the focus radius, did not hit the wall) are replaced by sigmoids of relative width ε so that a gradient exists. ε = 0.1 for the first stage, then 0.03. The Score reported on this page is always the unsmoothed one.</td></tr>
+      <tr><th>Shape variables α<sub>1</sub>…α<sub>8</sub></th><td>Logarithm of the local wall slope relative to a straight cone, at eight equally spaced stations along the converging section. α = 0 everywhere is the cone; a positive value makes the wall steeper there. The wall always falls monotonically from the inlet radius to the throat radius. Range −2 to 2.</td></tr>
+      <tr><th>L<sub>in</sub></th><td>Length of the converging section. Range 1 to 20 mm. Case 10: 5 mm.</td></tr>
+      <tr><th>θ</th><td>Half-angle of the cone the shape is built on; the inlet radius is R<sub>n</sub> + L<sub>in</sub> tan θ. Range 10° to 50°. Case 10: 20°.</td></tr>
+      <tr><th>Wall-angle limit</th><td>A penalty on any part of the wall steeper than 45° from the axis (φ<sub>wall</sub> in radians in the formula). The limit is a modelling choice: without it the optimizer drove the inlet wall to 82°, where the flow solution was not trustworthy.</td></tr>
+      <tr><th>Paper's design space</th><td>The ranges and the 45° limit above are choices made for this run, not taken from the paper. The paper screens a grid of 140 nozzles: L<sub>in</sub> = 1, 5, 10, 15, 20 mm; half-angle θ = 20° to 80° in 10° steps; and ten levels of wall curvature set by the mid-length diameter. It has no wall-angle limit.</td></tr>
+      <tr><th>Fixed</th><td>Throat radius R<sub>n</sub> = 0.1778 mm and throat length 2 mm.</td></tr>
+      <tr><th>Flow conditions</th><td>Inlet: uniform velocity carrying 1.2 standard L/min of air at 300 K. Outlet: 68 kPa. Walls: no-slip, adiabatic. R(q, x) = 0 is the steady compressible axisymmetric Navier–Stokes residual, solved by Newton's method at every design.</td></tr>
+      <tr><th>Particles</th><td>Unit density, inertia and drag only, tracked through the converged gas field. Drag: Stokes with Cunningham slip correction (local mean free path) and the Schiller–Naumann Reynolds-number correction.</td></tr>
+      <tr><th>Optimizer</th><td>L-BFGS-B (SciPy) in rounds of six iterations. Each round may move a shape variable by at most 0.4, L<sub>in</sub> by 1.25 mm and θ by 2.4°. A design whose flow solve fails is rejected and the step shortened.</td></tr>
+    </table></div>
+  </section>
+
+  <section class="card scrub" aria-label="Step through the nozzle optimization">
+    <div class="buttons">
+      <button id="nplay" type="button">Play</button>
+      <button id="nprev" type="button" aria-label="Previous evaluation">‹</button>
+      <button id="nnext" type="button" aria-label="Next evaluation">›</button>
+    </div>
+    <input id="nslider" type="range" min="1" max="1" step="1" value="1" aria-label="Evaluation number">
+    <div class="readout" id="nreadout"></div>
+  </section>
+
+  <section class="card">
+    <div class="head">
+      <h2>Mach number: selected evaluation and Case 10</h2>
+      <div class="cbar"><span>Mach</span><span class="num">0</span><div class="ramp" id="nramp"></div><span class="num">1</span></div>
+    </div>
+    <p class="note" style="margin-bottom:4px" id="nf1label">Selected evaluation</p>
+    <canvas class="nfield" id="nf1" role="img" aria-label="Mach number in the nozzle at the selected evaluation, upper half, with the Case 10 wall for reference"></canvas>
+    <p class="note" style="margin:10px 0 4px">Case 10 (straight 20° cone, 5 mm), the starting design</p>
+    <canvas class="nfield" id="nf0" role="img" aria-label="Mach number in the Case 10 nozzle, upper half"></canvas>
+    <div class="legend" style="margin-top:8px"><span><i></i>wall</span><span><i class="dash" style="border-color:var(--ink-2)"></i>Case 10 wall</span><span>Upper half only, drawn to scale, aligned at the throat entrance (0 mm). Flow is left to right. Working mesh. The top panel follows the slider.</span></div>
+  </section>
+
+  <section class="grid3">
+    <div class="card">
+      <div class="head"><h2>Wall shape</h2><span class="note">not to scale</span></div>
+      <div class="legend"><span><i style="border-top-width:5px"></i>final</span><span><i class="fill" style="border-color:var(--accent)"></i>selected</span><span><i class="dash" style="border-color:var(--ink-2)"></i>Case 10</span></div>
+      <div class="plot" id="nwplot"></div>
+    </div>
+    <div class="card">
+      <div class="head"><h2>Focused fraction P by particle size</h2></div>
+      <div class="legend"><span><i style="border-top-width:5px"></i>final</span><span><i class="fill" style="border-color:var(--accent)"></i>selected</span><span><i class="dash" style="border-color:var(--ink-2)"></i>Case 10</span></div>
+      <div class="plot" id="npplot"></div>
+    </div>
+    <div class="card">
+      <div class="head"><h2>Score at every evaluation</h2></div>
+      <div class="legend"><span><i class="fill" style="border-color:var(--accent)"></i>new best of its stage</span><span><i class="dot"></i>trial steps</span></div>
+      <div class="plot" id="nsplot"></div>
+    </div>
+  </section>
+
+  <section class="grid2">
+    <div class="card">
+      <div class="head"><h2>Design variables at the selected evaluation</h2></div>
+      <div class="tablewrap"><table id="nvtable"></table></div>
+    </div>
+    <div class="card">
+      <div class="head"><h2>Check on the fine mesh</h2><span class="note">240 × 40 cells, design stepped from Case 10</span></div>
+      <div class="tablewrap"><table id="nftable"></table></div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2 style="margin-bottom:6px">Reading the run</h2>
+    <ul class="lede" style="margin:0;padding-left:20px;max-width:80ch">
+      <li>The gain is almost all at the large-particle end: Case 10 loses 6 to 10 µm particles after they cross the axis, and the optimized wall keeps them focused. Below 0.5 µm nothing changes.</li>
+      <li>The optimum sits on limits I chose: the steepest part of the wall is at the 45° limit and two shape variables are at −2.</li>
+      <li>It moves toward a shorter, steeper converging section, opposite to the shallow-angle trend in the paper. Treat the direction as unconfirmed until the items below are settled.</li>
+      <li>The drag law is not the Singh et al. (2022) law the paper uses, and the two differ most for large particles at high slip speed, which is where the gain is.</li>
+      <li>At the stated 1.2 L/min this solver gives 124 kPa at the inlet and Mach 0.97 at the exit. The fields reported in the paper (about 102 kPa, 274 to 300 m/s) correspond to about 1.0 L/min here.</li>
+      <li>An earlier run without the wall-angle limit reached a Score of 7.04 with an 82° inlet wall. It was discarded: the inlet flow zigzagged from cell to cell and the design could not be solved from a cold start.</li>
+      <li>The Score moves in small steps because each diameter uses 64 particles; the first evaluation of the second stage repeats the last design of the first.</li>
+    </ul>
+  </section>
+  <p id="nerr" class="note"></p>
+  </div>
+
+  <div class="part" id="pipe" role="tabpanel" aria-labelledby="tab-pipe" hidden>
+  <header style="display:flex;flex-direction:column;gap:8px">
+    <h1>Pipe wall inverse design</h1>
+    <p class="lede">A known contraction was used to generate a target axis-pressure curve. Starting from a straight pipe, L-BFGS-B with the discrete-adjoint gradient adjusted six wall radii until the pressure matched. Drag the slider to step through every flow solve of the run.</p>
+    <p class="note">Low-Mach laminar pipe, Re 50, 48 × 16 cells, non-dimensional units (inlet radius 1, length 6). Not yet the near-sonic nozzle.</p>
+  </header>
+
+  <section class="stats" id="stats"></section>
+
+  <section class="card" id="problem">
+    <div class="head"><h2>Optimization problem</h2><span class="note">as run; all quantities non-dimensional</span></div>
+    <div class="prob">
+      <div class="pl">minimize</div><div class="pm"><span data-tex="J(\boldsymbol{\alpha}) \;=\; \frac{\displaystyle\sum_{i}\bigl(p_{\mathrm{axis},i}(\boldsymbol{\alpha})-p_{\mathrm{target},i}\bigr)^{2}\,\Delta z_i}{\displaystyle\sum_{i} p_{\mathrm{target},i}^{2}\,\Delta z_i}">J(α) = Σ_i (p_axis,i(α) − p_target,i)² Δz_i / Σ_i p_target,i² Δz_i</span><span class="pn">normalized mismatch of the axis pressure</span></div>
+      <div class="pl">design variables</div><div class="pm"><span data-tex="\boldsymbol{\alpha} \;=\; (\alpha_1,\,\dots,\,\alpha_6)">α = (α_1, …, α_6)</span><span class="pn">wall radii at z = 1, 2, …, 6</span></div>
+      <div class="pl">subject to</div><div class="pm"><span data-tex="\mathbf{R}(\mathbf{q},\boldsymbol{\alpha}) \;=\; \mathbf{0}">R(q, α) = 0</span><span class="pn">steady flow equations, solved at every design</span></div>
+      <div class="pl">ranges</div><div class="pm"><span data-tex="0.4 \,\le\, \alpha_k \,\le\, 1.6, \qquad k = 1,\dots,6">0.4 ≤ α_k ≤ 1.6, k = 1…6</span></div>
+    </div>
+    <div class="tablewrap"><table class="def">
+      <tr><th>Objective J</th><td>Squared mismatch between the gauge pressure in the cell row next to the axis, p<sub>axis,i</sub>, and a target curve p<sub>target,i</sub>, summed over the 48 axial cells i with cell length Δz<sub>i</sub>, divided by the same sum of the target alone. J = 0 means the pressure curve is reproduced exactly; J = 1 is a 100% r.m.s. error.</td></tr>
+      <tr><th>Target</th><td>p<sub>target</sub> is the solver's own solution for the true wall α*<sub>k</sub> = 1 − 0.3 sin²(πk/12), a smooth contraction from radius 1 to 0.7. The optimum is therefore known: α = α*, J = 0.</td></tr>
+      <tr><th>Design variables α</th><td>Six wall radii α<sub>1</sub>…α<sub>6</sub> at the stations z = 1, 2, 3, 4, 5, 6. The wall is piecewise linear between stations. The inlet radius at z = 0 is fixed at 1 and is not a variable.</td></tr>
+      <tr><th>Ranges</th><td>0.4 ≤ α<sub>k</sub> ≤ 1.6 for every k (simple bounds). No other constraints: no monotonicity, smoothness or volume constraint.</td></tr>
+      <tr><th>Starting point</th><td>α<sub>k</sub> = 1 for all k (straight pipe).</td></tr>
+      <tr><th>State constraint</th><td>R(q, α) = 0: the steady, laminar, compressible, axisymmetric Navier–Stokes residual on the 48 × 16 mesh that follows the wall. q holds gauge pressure, two velocity components and temperature in every cell. It is solved to convergence by Newton's method at every design, so it never appears as an explicit constraint in the optimizer.</td></tr>
+      <tr><th>Flow conditions</th><td>Inlet: parabolic velocity profile with mean 0.01, temperature 1. Outlet: gauge pressure 0. Wall: no-slip, adiabatic. Reynolds number 50 on the inlet diameter, Mach number about 0.008.</td></tr>
+      <tr><th>Gradient</th><td>dJ/dα from the discrete adjoint: one transposed linear solve that reuses Newton's factorization, plus one reverse-mode pass through the mesh.</td></tr>
+      <tr><th>Optimizer</th><td>L-BFGS-B (SciPy). Stops when the relative change in J falls below 10⁻¹⁶, the projected gradient below 10⁻¹², or after 100 iterations.</td></tr>
+    </table></div>
+  </section>
+
+  <section class="card scrub" aria-label="Step through the optimization">
+    <div class="buttons">
+      <button id="play" type="button">Play</button>
+      <button id="prev" type="button" aria-label="Previous solve">‹</button>
+      <button id="next" type="button" aria-label="Next solve">›</button>
+    </div>
+    <input id="slider" type="range" min="1" max="1" step="1" value="1" aria-label="Flow solve number">
+    <div class="readout" id="readout"></div>
+  </section>
+
+  <section class="card">
+    <div class="head">
+      <h2>Axial velocity field and wall shape</h2>
+      <div class="cbar"><span>u / ū<sub>inlet</sub></span><span class="num">0</span><div class="ramp" id="ramp"></div><span class="num" id="cmax"></span></div>
+    </div>
+    <canvas id="field" role="img" aria-label="Axial velocity in the duct at the selected solve, with the current and true wall"></canvas>
+    <div class="legend" style="margin-top:8px">
+      <span><i></i>current wall, dots at the six design radii</span>
+      <span><i class="dash"></i>true wall</span>
+      <span>Drawn to scale, mirrored about the axis. Flow is left to right.</span>
+    </div>
+  </section>
+
+  <section class="grid3">
+    <div class="card">
+      <div class="head"><h2>Axis pressure</h2></div>
+      <div class="legend"><span><i style="border-top-width:5px"></i>target</span><span><i class="fill" style="border-color:var(--accent)"></i>current</span><span><i class="dash" style="border-color:var(--ink-2)"></i>start</span></div>
+      <div class="plot" id="pplot"></div>
+    </div>
+    <div class="card">
+      <div class="head"><h2>Pressure mismatch J</h2></div>
+      <div class="legend"><span><i class="fill" style="border-color:var(--accent)"></i>accepted iterates</span><span><i class="dot"></i>trial steps</span></div>
+      <div class="plot" id="jplot"></div>
+    </div>
+    <div class="card">
+      <div class="head"><h2>Largest wall radius error</h2></div>
+      <div class="legend"><span><i class="fill" style="border-color:var(--accent)"></i>accepted iterates</span><span><i class="dot"></i>trial steps</span></div>
+      <div class="plot" id="eplot"></div>
+    </div>
+  </section>
+
+  <section class="grid2">
+    <div class="card">
+      <div class="head"><h2>Design radii at the selected solve</h2></div>
+      <div class="tablewrap"><table id="atable"></table></div>
+    </div>
+    <div class="card">
+      <div class="head"><h2>Gradient check at the straight pipe</h2><span class="note">dJ/dα, adjoint vs central differences</span></div>
+      <div class="tablewrap"><table id="gtable"></table></div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2 style="margin-bottom:6px">Reading the run</h2>
+    <ul class="lede" style="margin:0;padding-left:20px;max-width:80ch">
+      <li>Hollow points are line-search trial steps. Two early ones overshoot badly (J near 60 to 80) before the optimizer backs off.</li>
+      <li>J drops fast, but the wall error sits near 0.05 to 0.09 for about 25 solves: axis pressure alone is only weakly sensitive to some wall changes.</li>
+      <li>The axis pressure has a cell-to-cell zigzag near the outlet. It is in the flow solution itself, including the target, and has not been diagnosed.</li>
+    </ul>
+  </section>
+  <p id="err" class="note"></p>
+  </div>
+</main>
+<div id="tip"></div>
+
+<script>
+const $ = s => document.querySelector(s);
+const cssv = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const sup = s => String(s).replace(/[-0-9]/g, c => '⁻⁰¹²³⁴⁵⁶⁷⁸⁹'['-0123456789'.indexOf(c)]);
+function sci(x) {
+  if (x === 0) return '0';
+  if (Math.abs(x) >= 0.01 && Math.abs(x) < 1000) return x.toPrecision(3);
+  const [m, e] = x.toExponential(2).split('e');
+  return m + '×10' + sup(+e);
+}
+const isDark = () => {
+  const t = document.documentElement.getAttribute('data-theme');
+  return t ? t === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+};
+const RAMP = ['#cce3fd', '#9dc8f7', '#6aabf1', '#338ced', '#2370cd', '#1757ac', '#0e3d7e'];
+const ramp = () => isDark() ? [...RAMP].reverse() : RAMP;
+const hex = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+function rampColor(t, stops) {
+  t = Math.max(0, Math.min(1, t)) * (stops.length - 1);
+  const k = Math.min(stops.length - 2, Math.floor(t)), f = t - k, a = hex(stops[k]), b = hex(stops[k + 1]);
+  return `rgb(${a.map((v, i) => Math.round(v + (b[i] - v) * f)).join(',')})`;
+}
+
+let M, E, cur = 0, timer = null, UMAX = 1;
+const tip = $('#tip');
+function showTip(ev, title, rows) {
+  tip.replaceChildren();
+  const t = document.createElement('div'); t.className = 't'; t.textContent = title; tip.append(t);
+  for (const [k, v] of rows) {
+    const r = document.createElement('div'); r.className = 'r';
+    const b = document.createElement('b'); b.textContent = v;
+    const s = document.createElement('span'); s.textContent = k;
+    r.append(b, s); tip.append(r);
+  }
+  tip.style.display = 'block';
+  const w = tip.offsetWidth, h = tip.offsetHeight;
+  tip.style.left = Math.min(innerWidth - w - 8, ev.clientX + 14) + 'px';
+  tip.style.top = Math.max(8, Math.min(innerHeight - h - 8, ev.clientY + 14)) + 'px';
+}
+const hideTip = () => { tip.style.display = 'none'; };
+
+/* ---------- geometry ---------- */
+function wallAt(alpha, z) {
+  const zc = M.z_ctrl, a = [1, ...alpha], h = zc[1] - zc[0];
+  const k = Math.max(0, Math.min(zc.length - 2, Math.floor(z / h - 1e-9)));
+  return a[k] + (a[k + 1] - a[k]) * (z - zc[k]) / h;
+}
+
+/* ---------- flow field (canvas) ---------- */
+const RMAX = 1.25, FP = { l: 46, r: 10, t: 8, b: 30 };
+let fgeo = null;
+function drawField() {
+  if (!$('#field').clientWidth) return;
+  const cv = $('#field'), W = cv.clientWidth, pw = W - FP.l - FP.r, ph = pw * 2 * RMAX / M.length, H = ph + FP.t + FP.b;
+  const dpr = window.devicePixelRatio || 1;
+  cv.style.height = H + 'px'; cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+  const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
+  const X = z => FP.l + z / M.length * pw, Y = r => FP.t + ph / 2 - r / RMAX * ph / 2;
+  fgeo = { X, Y, pw, ph };
+  const ev = E[cur], stops = ramp(), ink = cssv('--ink'), ink2 = cssv('--ink-2'), grid = cssv('--grid');
+  const Rw = M.z_nodes.map(z => wallAt(ev.alpha, z));
+  g.save(); g.beginPath(); g.rect(FP.l, FP.t, pw, ph); g.clip();
+  for (let i = 0; i < M.nz; i++) for (let j = 0; j < M.nr; j++) {
+    g.fillStyle = rampColor(ev.u[i * M.nr + j] / M.mean_u / UMAX, stops);
+    for (const sgn of [1, -1]) {
+      g.beginPath();
+      g.moveTo(X(M.z_nodes[i]), Y(sgn * Rw[i] * M.s_nodes[j]));
+      g.lineTo(X(M.z_nodes[i + 1]), Y(sgn * Rw[i + 1] * M.s_nodes[j]));
+      g.lineTo(X(M.z_nodes[i + 1]), Y(sgn * Rw[i + 1] * M.s_nodes[j + 1]));
+      g.lineTo(X(M.z_nodes[i]), Y(sgn * Rw[i] * M.s_nodes[j + 1]));
+      g.closePath(); g.fill(); g.strokeStyle = g.fillStyle; g.lineWidth = 0.6; g.stroke();
+    }
+  }
+  // axis of symmetry
+  g.strokeStyle = ink2; g.lineWidth = 1; g.setLineDash([10, 4, 2, 4]);
+  g.beginPath(); g.moveTo(X(0), Y(0)); g.lineTo(X(M.length), Y(0)); g.stroke();
+  for (const sgn of [1, -1]) {
+    g.setLineDash([6, 5]); g.strokeStyle = ink; g.lineWidth = 1.5; g.beginPath();
+    M.z_nodes.forEach((z, i) => { const y = Y(sgn * wallAt(M.alpha_true, z)); i ? g.lineTo(X(z), y) : g.moveTo(X(z), y); }); g.stroke();
+    g.setLineDash([]); g.lineWidth = 2.5; g.beginPath();
+    M.z_nodes.forEach((z, i) => { const y = Y(sgn * Rw[i]); i ? g.lineTo(X(z), y) : g.moveTo(X(z), y); }); g.stroke();
+    g.fillStyle = ink;
+    ev.alpha.forEach((a, k) => { g.beginPath(); g.arc(X(M.z_ctrl[k + 1]), Y(sgn * a), 4, 0, 7); g.fill(); });
+  }
+  g.restore();
+  g.setLineDash([]); g.strokeStyle = grid; g.lineWidth = 1; g.strokeRect(FP.l + .5, FP.t + .5, pw - 1, ph - 1);
+  g.fillStyle = ink2; g.font = '12px ' + cssv('--font-body'); g.textBaseline = 'middle'; g.textAlign = 'right';
+  for (const r of [-1, 0, 1]) g.fillText(String(r), FP.l - 8, Y(r));
+  g.textAlign = 'left'; g.fillText('r', 4, Y(0.5));
+  g.textAlign = 'center'; g.textBaseline = 'top';
+  for (let z = 0; z <= M.length; z++) g.fillText(String(z), X(z), FP.t + ph + 6);
+  g.fillText('z', X(M.length - 0.5), FP.t + ph + 6);
+}
+function fieldHover(e) {
+  const cv = $('#field'), b = cv.getBoundingClientRect(), x = e.clientX - b.left, y = e.clientY - b.top;
+  const z = (x - FP.l) / fgeo.pw * M.length, r = Math.abs((FP.t + fgeo.ph / 2 - y) / (fgeo.ph / 2) * RMAX);
+  if (z < 0 || z > M.length) return hideTip();
+  const ev = E[cur], R = wallAt(ev.alpha, z);
+  if (r > R) return hideTip();
+  let i = M.z_nodes.findIndex(v => v > z) - 1; if (i < 0) i = M.nz - 1; i = Math.min(M.nz - 1, i);
+  let j = M.s_nodes.findIndex(v => v > r / R) - 1; if (j < 0) j = M.nr - 1; j = Math.min(M.nr - 1, j);
+  showTip(e, `z = ${z.toFixed(2)}, r = ${r.toFixed(2)}`, [['u / ū inlet', (ev.u[i * M.nr + j] / M.mean_u).toFixed(2)], ['wall radius here', R.toFixed(3)]]);
+}
+
+/* ---------- SVG line charts ---------- */
+function chart(host, o) {
+  const W = Math.max(280, host.clientWidth), H = 250, p = { l: 52, r: 14, t: 12, b: 38 };
+  const pw = W - p.l - p.r, ph = H - p.t - p.b;
+  const X = v => p.l + (v - o.x[0]) / (o.x[1] - o.x[0]) * pw, Y = v => p.t + ph - (v - o.y[0]) / (o.y[1] - o.y[0]) * ph;
+  const id = host.id + 'clip';
+  let s = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${o.aria}"><defs><clipPath id="${id}"><rect x="${p.l}" y="${p.t - 6}" width="${pw}" height="${ph + 12}"/></clipPath></defs>`;
+  for (const [v, lab] of o.yTicks) s += `<line x1="${p.l}" x2="${p.l + pw}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--grid)"/><text x="${p.l - 8}" y="${Y(v) + 4}" text-anchor="end">${lab}</text>`;
+  for (const t of o.xTicks) { const [v, lab] = Array.isArray(t) ? t : [t, t]; s += `<text x="${X(v)}" y="${p.t + ph + 16}" text-anchor="middle">${lab}</text>`; }
+  s += `<line x1="${p.l}" x2="${p.l + pw}" y1="${p.t + ph}" y2="${p.t + ph}" stroke="var(--axis)"/>`;
+  s += `<text x="${p.l + pw / 2}" y="${H - 4}" text-anchor="middle">${o.xLabel}</text>`;
+  s += `<text x="${p.l}" y="${p.t - 1}" text-anchor="start" style="display:none"></text>`;
+  s += `<g clip-path="url(#${id})">`;
+  if (o.cursor != null) s += `<line x1="${X(o.cursor)}" x2="${X(o.cursor)}" y1="${p.t}" y2="${p.t + ph}" stroke="var(--axis)" stroke-width="1.5"/>`;
+  for (const L of o.lines) s += `<path d="${L.pts.map((q, i) => (i ? 'L' : 'M') + X(q[0]).toFixed(1) + ' ' + Y(q[1]).toFixed(1)).join('')}" fill="none" stroke="${L.color}" stroke-width="${L.w || 2}" stroke-linejoin="round" ${L.dash ? 'stroke-dasharray="6 5"' : ''}/>`;
+  for (const d of o.dots || []) s += `<circle cx="${X(d[0]).toFixed(1)}" cy="${Y(d[1]).toFixed(1)}" r="${d[3] ? 6 : 3.5}" fill="${d[2] ? 'var(--accent)' : 'var(--surface)'}" stroke="${d[3] ? 'var(--ink)' : 'var(--accent)'}" stroke-width="${d[3] ? 2.5 : 1.5}"/>`;
+  s += `</g><line class="hair" x1="0" x2="0" y1="${p.t}" y2="${p.t + ph}" stroke="var(--ink-2)" stroke-dasharray="2 3" visibility="hidden"/>`;
+  s += `<rect class="hit" x="${p.l}" y="${p.t}" width="${pw}" height="${ph}" fill="transparent" style="cursor:${o.onPick ? 'pointer' : 'crosshair'}"/></svg>`;
+  host.innerHTML = s;
+  const svg = host.firstChild, hit = svg.querySelector('.hit'), hair = svg.querySelector('.hair');
+  const toX = e => { const b = svg.getBoundingClientRect(); return o.x[0] + ((e.clientX - b.left) * W / b.width - p.l) / pw * (o.x[1] - o.x[0]); };
+  hit.addEventListener('pointermove', e => {
+    const k = o.nearest(toX(e)), xv = o.xOf(k);
+    hair.setAttribute('x1', X(xv)); hair.setAttribute('x2', X(xv)); hair.setAttribute('visibility', 'visible');
+    const [title, rows] = o.tip(k); showTip(e, title, rows);
+  });
+  hit.addEventListener('pointerleave', () => { hair.setAttribute('visibility', 'hidden'); hideTip(); });
+  if (o.onPick) hit.addEventListener('click', e => o.onPick(o.nearest(toX(e))));
+}
+
+let ZC, PSCALE = 1e-4, PMAX = 1;
+function drawPressure() {
+  const ev = E[cur], pts = a => a.map((v, i) => [ZC[i], v / PSCALE]);
+  const ticks = []; for (let v = 0; v <= PMAX + 1e-9; v += 2) ticks.push([v, String(v)]);
+  chart($('#pplot'), {
+    aria: 'Axis gauge pressure along the duct: target, current solve and starting pipe',
+    x: [0, M.length], y: [-0.4, PMAX], xTicks: [0, 1, 2, 3, 4, 5, 6], yTicks: ticks, xLabel: 'z   (pressure p′ in units of 10⁻⁴)',
+    lines: [{ pts: pts(E[0].p_axis), color: 'var(--ink-2)', dash: true }, { pts: pts(M.p_target), color: 'var(--ink)', w: 5 }, { pts: pts(ev.p_axis), color: 'var(--accent)' }],
+    nearest: x => { let k = 0; ZC.forEach((z, i) => { if (Math.abs(z - x) < Math.abs(ZC[k] - x)) k = i; }); return k; },
+    xOf: k => ZC[k],
+    tip: k => [`z = ${ZC[k].toFixed(2)}`, [['target', sci(M.p_target[k])], ['current', sci(ev.p_axis[k])], ['start', sci(E[0].p_axis[k])]]],
+  });
+}
+function drawConv(host, key, lo, hi, step, aria) {
+  const lg = v => Math.log10(v), ticks = [];
+  for (let e = Math.ceil(lo / step) * step; e <= hi; e += step) ticks.push([e, '10' + sup(e)]);
+  const n = E.length, xt = []; for (let v = 10; v <= n; v += 10) xt.push(v); xt.unshift(1);
+  chart(host, {
+    aria, x: [0, n + 1], y: [lo, hi], xTicks: xt, yTicks: ticks, xLabel: 'flow + adjoint solve', cursor: cur + 1,
+    lines: [{ pts: E.map((e, i) => [i + 1, lg(e[key]), e.accepted]).filter(q => q[2]), color: 'var(--accent)' }],
+    dots: E.map((e, i) => [i + 1, lg(e[key]), e.accepted, i === cur]),
+    nearest: x => Math.max(0, Math.min(n - 1, Math.round(x) - 1)), xOf: k => k + 1,
+    tip: k => [`solve ${k + 1}, ${E[k].accepted ? 'accepted iterate' : 'trial step'}`, [['J', sci(E[k].J)], ['largest wall error', sci(E[k].err)]]],
+    onPick: k => select(k),
+  });
+}
+
+/* ---------- tables and readout ---------- */
+function row(tag, cells) { const tr = document.createElement('tr'); cells.forEach((c, i) => { const el = document.createElement(tag); el.textContent = c; if (i && tag === 'td') el.className = 'num'; tr.append(el); }); return tr; }
+function drawTables() {
+  const ev = E[cur], t = $('#atable'); t.replaceChildren(row('th', ['Station z', 'Current α', 'True α', 'Difference', 'dJ/dα']));
+  ev.alpha.forEach((a, k) => t.append(row('td', [M.z_ctrl[k + 1].toFixed(0), a.toFixed(6), M.alpha_true[k].toFixed(6), sci(a - M.alpha_true[k]), sci(ev.grad[k])])));
+}
+function drawStatic() {
+  const g = $('#gtable'); g.replaceChildren(row('th', ['Station z', 'Adjoint', 'Finite difference', 'Relative difference']));
+  let worst = 0;
+  M.grad_adjoint.forEach((a, k) => { const d = Math.abs(a / M.grad_fd[k] - 1); worst = Math.max(worst, d); g.append(row('td', [M.z_ctrl[k + 1].toFixed(0), a.toFixed(8), M.grad_fd[k].toFixed(8), sci(d)])); });
+  const last = E[E.length - 1], st = $('#stats'); st.replaceChildren();
+  for (const [label, value, sub] of [
+    ['Pressure mismatch J', `${sci(E[0].J)} → ${sci(last.J)}`, 'normalized, start → end'],
+    ['Largest wall radius error', `${sci(E[0].err)} → ${sci(last.err)}`, 'in inlet radii'],
+    ['Cost', `${E.length} solves`, `${M.nit} L-BFGS-B iterations, ${Math.round(M.wall_time)} s`],
+    ['Adjoint vs finite differences', sci(worst), 'largest relative difference, 6 parameters']]) {
+    const c = document.createElement('div'); c.className = 'card stat';
+    for (const [cls, txt] of [['label', label], ['value num', value], ['sub', sub]]) { const d = document.createElement('div'); d.className = cls; d.textContent = txt; c.append(d); }
+    st.append(c);
+  }
+  $('#ramp').style.background = `linear-gradient(90deg, ${ramp().join(',')})`;
+  $('#cmax').textContent = '≥ ' + UMAX;
+}
+function drawReadout() {
+  const ev = E[cur], r = $('#readout'); r.replaceChildren();
+  const add = (k, v) => { const s = document.createElement('span'); const a = document.createElement('span'); a.className = 'k'; a.textContent = k; const b = document.createElement('span'); b.className = 'num'; b.textContent = v; s.append(a, b); r.append(s); };
+  add('Solve', `${cur + 1} of ${E.length}`);
+  const p = document.createElement('span'); p.className = 'pill ' + (ev.accepted ? 'acc' : 'trial'); p.textContent = ev.accepted ? 'accepted iterate' : 'trial step'; r.append(p);
+  add('J', sci(ev.J)); add('largest wall error', sci(ev.err)); add('gradient norm', sci(ev.gnorm)); add('Newton iterations', ev.newton);
+}
+function render() {
+  drawReadout(); drawField(); drawPressure();
+  drawConv($('#jplot'), 'J', -20, 3, 4, 'Pressure mismatch J at every solve, log scale');
+  drawConv($('#eplot'), 'err', -9, 0.5, 2, 'Largest wall radius error at every solve, log scale');
+  drawTables();
+}
+function select(k) { cur = Math.max(0, Math.min(E.length - 1, k)); $('#slider').value = cur + 1; render(); }
+function stop() { clearInterval(timer); timer = null; $('#play').textContent = 'Play'; }
+function play() {
+  if (timer) return stop();
+  if (cur >= E.length - 1) select(0);
+  $('#play').textContent = 'Pause';
+  timer = setInterval(() => { if (cur >= E.length - 1) return stop(); select(cur + 1); }, 320);
+}
+
+fetch('pipe.json').then(r => r.json()).then(d => {
+  [M, ...E] = d;
+  ZC = M.z_nodes.slice(1).map((z, i) => 0.5 * (z + M.z_nodes[i]));
+  UMAX = Math.ceil(Math.max(...M.u_true) / M.mean_u * 1.05 * 2) / 2;
+  PMAX = Math.ceil(Math.max(...M.p_target, ...E[0].p_axis) / PSCALE / 2) * 2;
+  const sl = $('#slider'); sl.max = E.length;
+  sl.addEventListener('input', () => { stop(); select(sl.value - 1); });
+  $('#prev').addEventListener('click', () => { stop(); select(cur - 1); });
+  $('#next').addEventListener('click', () => { stop(); select(cur + 1); });
+  $('#play').addEventListener('click', play);
+  $('#field').addEventListener('pointermove', fieldHover);
+  $('#field').addEventListener('pointerleave', hideTip);
+  drawStatic(); select(E.length - 1);
+  let rt; new ResizeObserver(() => { clearTimeout(rt); rt = setTimeout(render, 80); }).observe($('#pipe'));
+  const retheme = () => { drawStatic(); render(); };
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', retheme);
+  new MutationObserver(retheme).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+}).catch(e => { $('#err').textContent = 'Could not load the run data (pipe.json): ' + e.message; });
+
+/* ================= nozzle section ================= */
+let NM, NE, NF = [], ncur = 0, ntimer = null, NX0 = 5, NRMAX = 2.4;
+function nFieldOf(k) {
+  const f = NF[k]; if (!f) return null;
+  if (!f.mach) { const b = atob(f.m); f.mach = new Float32Array(b.length); for (let i = 0; i < b.length; i++) f.mach[i] = b.charCodeAt(i) / 255; f.L_in = NE[k].L_in; }
+  return f;
+}
+function drawNSel() {
+  const F = nFieldOf(ncur), lab = $('#nf1label');
+  lab.textContent = `Evaluation ${ncur + 1} of ${NE.length}: Score ${NE[ncur].score.toFixed(2)}` + (F ? '' : ' (flow field not available for this evaluation)');
+  if (F) drawNField($('#nf1'), F, NM.case10);
+  else if (!NF.length) { lab.textContent = 'Final design (per-evaluation flow fields are not loaded)'; drawNField($('#nf1'), NM.opt, NM.case10); }
+}
+const NP = { l: 46, r: 10, t: 8, b: 34 };
+function drawNField(cv, F, ref, geo) {
+  if (!cv.clientWidth) return;
+  const G = geo || { x0: NX0, rmax: NRMAX, nz: NM.nz, nr: NM.nr, s: NM.s_nodes, L_n: NM.L_n };
+  const W = cv.clientWidth, span = G.x0 + G.L_n, pw = W - NP.l - NP.r, ph = pw * G.rmax / span, H = ph + NP.t + NP.b;
+  const dpr = window.devicePixelRatio || 1;
+  cv.style.height = H + 'px'; cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+  const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
+  const X = z => NP.l + (z - F.L_in + G.x0) / span * pw, Y = r => NP.t + ph - r / G.rmax * ph;
+  cv._geo = { pw, ph, span, F, G };
+  const stops = ramp(), ink = cssv('--ink'), ink2 = cssv('--ink-2'), grid = cssv('--grid'), s = G.s;
+  for (let i = 0; i < G.nz; i++) for (let j = 0; j < G.nr; j++) {
+    g.fillStyle = rampColor(F.mach[i * G.nr + j], stops);
+    g.beginPath();
+    g.moveTo(X(F.zn[i]), Y(F.rw[i] * s[j])); g.lineTo(X(F.zn[i + 1]), Y(F.rw[i + 1] * s[j]));
+    g.lineTo(X(F.zn[i + 1]), Y(F.rw[i + 1] * s[j + 1])); g.lineTo(X(F.zn[i]), Y(F.rw[i] * s[j + 1]));
+    g.closePath(); g.fill(); g.strokeStyle = g.fillStyle; g.lineWidth = 0.6; g.stroke();
+  }
+  if (ref) { g.strokeStyle = ink2; g.lineWidth = 1.5; g.setLineDash([6, 5]); g.beginPath();
+    ref.zn.forEach((z, i) => { const x = NP.l + (z - ref.L_in + G.x0) / span * pw; i ? g.lineTo(x, Y(ref.rw[i])) : g.moveTo(x, Y(ref.rw[i])); }); g.stroke(); g.setLineDash([]); }
+  g.strokeStyle = ink; g.lineWidth = 2; g.beginPath();
+  F.zn.forEach((z, i) => { i ? g.lineTo(X(z), Y(F.rw[i])) : g.moveTo(X(z), Y(F.rw[i])); }); g.stroke();
+  g.strokeStyle = ink2; g.lineWidth = 1; g.setLineDash([10, 4, 2, 4]);
+  g.beginPath(); g.moveTo(X(F.zn[0]), Y(0)); g.lineTo(X(F.zn[G.nz]), Y(0)); g.stroke(); g.setLineDash([]);
+  g.strokeStyle = grid; g.strokeRect(NP.l + .5, NP.t + .5, pw - 1, ph - 1);
+  g.fillStyle = ink2; g.font = '12px ' + cssv('--font-body'); g.textBaseline = 'middle'; g.textAlign = 'right';
+  for (let r = 0; r <= G.rmax; r++) g.fillText(String(r), NP.l - 8, Y(r));
+  g.textAlign = 'center'; g.textBaseline = 'top';
+  for (let z = -G.x0; z <= G.L_n; z++) g.fillText(String(z).replace('-', '−'), NP.l + (z + G.x0) / span * pw, NP.t + ph + 5);
+  g.textAlign = 'right'; g.fillText('mm from throat entrance; radius in mm', NP.l + pw, NP.t + ph + 20);
+}
+function nFieldHover(e) {
+  const cv = e.currentTarget, C = cv._geo; if (!C) return;
+  const b = cv.getBoundingClientRect(), F = C.F, G = C.G;
+  const zr = (e.clientX - b.left - NP.l) / C.pw * C.span - G.x0, z = zr + F.L_in, r = (NP.t + C.ph - (e.clientY - b.top)) / C.ph * G.rmax;
+  if (z < 0 || z > F.zn[G.nz] || r < 0) return hideTip();
+  let i = F.zn.findIndex(v => v > z) - 1; if (i < 0) i = G.nz - 1;
+  const f = (z - F.zn[i]) / (F.zn[i + 1] - F.zn[i]), R = F.rw[i] + f * (F.rw[i + 1] - F.rw[i]);
+  if (r > R) return hideTip();
+  let j = G.s.findIndex(v => v > r / R) - 1; if (j < 0) j = G.nr - 1;
+  showTip(e, `${zr.toFixed(2).replace('-', '−')} mm, r = ${r.toFixed(3)} mm`, [['Mach', F.mach[i * G.nr + j].toFixed(3)], ['wall radius here, mm', R.toFixed(3)]]);
+}
+const nWallPts = d => [...NM.zeta.map((t, i) => [(t - 1) * d.L_in, d.wall[i]]), [NM.L_n, NM.r_throat]];
+function polyAt(pts, x) {
+  if (x < pts[0][0] || x > pts[pts.length - 1][0]) return null;
+  for (let i = 1; i < pts.length; i++) if (x <= pts[i][0]) { const a = pts[i - 1], b = pts[i]; return a[1] + (b[1] - a[1]) * (x - a[0]) / (b[0] - a[0] || 1); }
+  return null;
+}
+const mmTxt = v => v == null ? 'outside' : v.toFixed(3);
+function drawNWall() {
+  const c10 = nWallPts({ L_in: NM.case10.L_in, wall: NM.case10.wall }), fin = nWallPts({ L_in: NM.opt.L_in, wall: NM.opt.wall }), now = nWallPts(NE[ncur]);
+  const xs = []; for (let x = -NM.xmax; x <= NM.L_n + 1e-9; x += 0.1) xs.push(+x.toFixed(1));
+  const xt = []; for (let x = -Math.floor(NM.xmax); x <= NM.L_n; x++) xt.push([x, String(x).replace('-', '−')]);
+  const yt = []; for (let v = 0; v <= NM.rtop; v++) yt.push([v, String(v)]);
+  chart($('#nwplot'), {
+    aria: 'Wall radius against distance from the throat entrance: Case 10, selected evaluation and final design',
+    x: [-NM.xmax, NM.L_n], y: [0, NM.rtop], xTicks: xt, yTicks: yt, xLabel: 'mm from throat entrance   (wall radius, mm)',
+    lines: [{ pts: c10, color: 'var(--ink-2)', dash: true }, { pts: fin, color: 'var(--ink)', w: 5 }, { pts: now, color: 'var(--accent)' }],
+    nearest: x => Math.max(0, Math.min(xs.length - 1, Math.round((x + NM.xmax) / 0.1))), xOf: k => xs[k],
+    tip: k => [`${xs[k].toFixed(1).replace('-', '−')} mm from throat entrance`, [['final, mm', mmTxt(polyAt(fin, xs[k]))], ['selected, mm', mmTxt(polyAt(now, xs[k]))], ['Case 10, mm', mmTxt(polyAt(c10, xs[k]))]]],
+  });
+}
+function drawNP() {
+  const lx = NM.d_um.map(Math.log10), pts = a => a.map((v, i) => [lx[i], v]), ev = NE[ncur], fin = NE[NE.length - 1].P;
+  chart($('#npplot'), {
+    aria: 'Focused fraction against particle diameter: Case 10, selected evaluation and final design',
+    x: [-1.03, 1.03], y: [0, 1.05], xTicks: [[-1, '0.1'], [-0.523, '0.3'], [0, '1'], [0.477, '3'], [1, '10']],
+    yTicks: [0, 0.25, 0.5, 0.75, 1].map(v => [v, String(v)]), xLabel: 'particle diameter, µm (log scale)',
+    lines: [{ pts: pts(NE[0].P), color: 'var(--ink-2)', dash: true }, { pts: pts(fin), color: 'var(--ink)', w: 5 }, { pts: pts(ev.P), color: 'var(--accent)' }],
+    nearest: x => { let k = 0; lx.forEach((v, i) => { if (Math.abs(v - x) < Math.abs(lx[k] - x)) k = i; }); return k; }, xOf: k => lx[k],
+    tip: k => [`${NM.d_um[k].toPrecision(3)} µm`, [['final', fin[k].toFixed(3)], ['selected', ev.P[k].toFixed(3)], ['Case 10', NE[0].P[k].toFixed(3)]]],
+  });
+}
+function drawNScore() {
+  const n = NE.length, xt = [1]; for (let v = 50; v <= n; v += 50) xt.push(v);
+  const yt = []; for (let v = Math.ceil(NM.smin * 2) / 2; v <= NM.smax; v += 0.5) yt.push([v, v.toFixed(1)]);
+  chart($('#nsplot'), {
+    aria: 'Unsmoothed Score at every evaluation', x: [0, n + 1], y: [NM.smin, NM.smax], xTicks: xt, yTicks: yt, xLabel: 'flow + adjoint evaluation', cursor: ncur + 1,
+    lines: [{ pts: NE.map((e, i) => [i + 1, e.score, e.best]).filter(q => q[2]), color: 'var(--accent)' }],
+    dots: NE.map((e, i) => [i + 1, e.score, e.best, i === ncur]),
+    nearest: x => Math.max(0, Math.min(n - 1, Math.round(x) - 1)), xOf: k => k + 1,
+    tip: k => [`evaluation ${k + 1}, ε = ${NE[k].eps}, ${NE[k].best ? 'new best' : 'trial step'}`, [['Score', NE[k].score.toFixed(3)], ['objective (smoothed, with penalty)', NE[k].J.toFixed(3)], ['steepest wall angle', NE[k].max_angle.toFixed(1) + '°']]],
+    onPick: k => nselect(k),
+  });
+}
+function drawNTables() {
+  const ev = NE[ncur], t = $('#nvtable'), a = NM.case10.y, f = NM.opt.y;
+  t.replaceChildren(row('th', ['Variable', 'Case 10', 'Selected', 'Final', 'Range']));
+  for (let k = 0; k < 8; k++) t.append(row('td', ['α' + '₁₂₃₄₅₆₇₈'[k], a[k].toFixed(2), ev.y[k].toFixed(3), f[k].toFixed(3), '−2 to 2']));
+  t.append(row('td', ['L_in, mm', (a[8] * 5).toFixed(2), (ev.y[8] * 5).toFixed(2), (f[8] * 5).toFixed(2), '1 to 20']));
+  t.append(row('td', ['θ, degrees', (a[9] * 20).toFixed(1), (ev.y[9] * 20).toFixed(1), (f[9] * 20).toFixed(1), '10 to 50']));
+}
+function drawNStatic() {
+  const c = NM.case10, o = NM.opt, st = $('#nstats'); st.replaceChildren();
+  for (const [label, value, sub] of [
+    ['Score, fine mesh', `${c.fine[1].toFixed(2)} → ${o.fine[1].toFixed(2)}`, 'Case 10 → optimized, 256 particles per size'],
+    ['Score, working mesh', `${c.work[1].toFixed(2)} → ${o.work[1].toFixed(2)}`, '256 particles per size'],
+    ['Converging section', `${(c.y[8] * 5).toFixed(1)} → ${(o.y[8] * 5).toFixed(2)} mm`, `half-angle ${(c.y[9] * 20).toFixed(0)}° → ${(o.y[9] * 20).toFixed(1)}°, steepest wall ${NE[NE.length - 1].max_angle.toFixed(0)}°`],
+    ['Cost', `${NE.length} evaluations`, `flow + adjoint each; ${NM.failed} more rejected (flow solve failed)`]]) {
+    const el = document.createElement('div'); el.className = 'card stat';
+    for (const [cls, txt] of [['label', label], ['value num', value], ['sub', sub]]) { const d = document.createElement('div'); d.className = cls; d.textContent = txt; el.append(d); }
+    st.append(el);
+  }
+  const ft = $('#nftable'); ft.replaceChildren(row('th', ['Quantity', 'Case 10', 'Optimized']));
+  const pct = v => (v * 100).toFixed(1) + '%';
+  for (const r of [
+    ['Score, 64 particles per size', c.fine[0].toFixed(2), o.fine[0].toFixed(2)], ['Score, 256 particles per size', c.fine[1].toFixed(2), o.fine[1].toFixed(2)],
+    ['Same on the working mesh, 256', c.work[1].toFixed(2), o.work[1].toFixed(2)],
+    ['P at 10 µm (fine / working)', `${c.P256_fine[19].toFixed(2)} / ${c.P256[19].toFixed(2)}`, `${o.P256_fine[19].toFixed(2)} / ${o.P256[19].toFixed(2)}`],
+    ['Inlet pressure, kPa', c.diag.p_inlet_kPa.toFixed(1), o.diag.p_inlet_kPa.toFixed(1)], ['Exit Mach number on the axis', c.diag.mach_exit_axis.toFixed(3), o.diag.mach_exit_axis.toFixed(3)],
+    ['Exit velocity on the axis, m/s', c.diag.u_exit_axis.toFixed(0), o.diag.u_exit_axis.toFixed(0)], ['Mass-flow check, largest error', pct(c.diag.mdot_error), pct(o.diag.mdot_error)]]) ft.append(row('td', r));
+  $('#nramp').style.background = `linear-gradient(90deg, ${ramp().join(',')})`;
+  drawNField($('#nf0'), NM.case10);
+}
+function drawNReadout() {
+  const ev = NE[ncur], r = $('#nreadout'); r.replaceChildren();
+  const add = (k, v) => { const s = document.createElement('span'); const a = document.createElement('span'); a.className = 'k'; a.textContent = k; const b = document.createElement('span'); b.className = 'num'; b.textContent = v; s.append(a, b); r.append(s); };
+  add('Evaluation', `${ncur + 1} of ${NE.length}`);
+  const p = document.createElement('span'); p.className = 'pill ' + (ev.best ? 'acc' : 'trial'); p.textContent = ev.best ? 'new best' : 'trial step'; r.append(p);
+  add('stage ε', ev.eps); add('Score', ev.score.toFixed(3)); add('L_in', ev.L_in.toFixed(2) + ' mm'); add('θ', ev.theta.toFixed(1) + '°');
+  add('steepest wall', ev.max_angle.toFixed(1) + '°'); add('mass-flow check', (ev.mdot_err * 100).toFixed(1) + '%'); add('exit Mach', ev.mach_exit.toFixed(3));
+}
+function nrender() { drawNReadout(); drawNSel(); drawNWall(); drawNP(); drawNScore(); drawNTables(); }
+function nselect(k) { ncur = Math.max(0, Math.min(NE.length - 1, k)); $('#nslider').value = ncur + 1; nrender(); }
+function nstop() { clearInterval(ntimer); ntimer = null; $('#nplay').textContent = 'Play'; }
+function nplay() {
+  if (ntimer) return nstop();
+  if (ncur >= NE.length - 1) nselect(0);
+  $('#nplay').textContent = 'Pause';
+  ntimer = setInterval(() => { if (ncur >= NE.length - 1) return nstop(); nselect(ncur + 1); }, 120);
+}
+Promise.all([fetch('freeform.json').then(r => r.json()), fetch('freeform_fields.json').then(r => r.json()).catch(() => [])]).then(([d, fl]) => {
+  [NM, ...NE] = d; NF = fl;
+  NX0 = Math.ceil(Math.max(...NE.map(e => e.L_in)));
+  NRMAX = Math.ceil(Math.max(...NE.map(e => e.wall[0])) * 5 + 0.5) / 5;
+  NM.xmax = Math.ceil(Math.max(...NE.map(e => e.L_in)) * 2) / 2;
+  NM.rtop = Math.ceil(Math.max(...NE.map(e => e.wall[0])));
+  NM.smin = Math.floor(Math.min(...NE.map(e => e.score)) * 2) / 2; NM.smax = Math.ceil(Math.max(...NE.map(e => e.score)) * 2 + 0.2) / 2;
+  const sl = $('#nslider'); sl.max = NE.length;
+  sl.addEventListener('input', () => { nstop(); nselect(sl.value - 1); });
+  $('#nprev').addEventListener('click', () => { nstop(); nselect(ncur - 1); });
+  $('#nnext').addEventListener('click', () => { nstop(); nselect(ncur + 1); });
+  $('#nplay').addEventListener('click', nplay);
+  for (const id of ['#nf0', '#nf1']) { $(id).addEventListener('pointermove', nFieldHover); $(id).addEventListener('pointerleave', hideTip); }
+  drawNStatic(); nselect(NE.length - 1);
+  let rt; new ResizeObserver(() => { clearTimeout(rt); rt = setTimeout(() => { drawNStatic(); nrender(); }, 80); }).observe($('#nozzle'));
+  const retheme = () => { drawNStatic(); nrender(); };
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', retheme);
+  new MutationObserver(retheme).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+}).catch(e => { $('#nerr').textContent = 'Could not load the nozzle run data (freeform.json): ' + e.message; });
+
+/* ================= paper-family section ================= */
+let FM, FE, FC, FBEST = 0, FRUNS = [], FS = null, frun = 1, fcur = 0, ftimer = null, fzoom = false;
+function fFieldOf(e) {
+  if (!e._F) { const b = atob(e.m), mach = new Float32Array(b.length); for (let i = 0; i < b.length; i++) mach[i] = b.charCodeAt(i) / 255; e._F = { zn: e.zn, rw: e.rw, mach, L_in: e.L_in }; }
+  return e._F;
+}
+const fGeo = () => ({ x0: FM.xmax, rmax: FM.rmax, nz: FM.nz, nr: FM.nr, s: FM.s_nodes, L_n: FM.L_n });
+function drawTraj(cv, e, di) {
+  const W = cv.clientWidth; if (!W) return;
+  const H = 250, p = { l: 40, r: 8, t: 8, b: 32 }, pw = W - p.l - p.r, ph = H - p.t - p.b, dpr = window.devicePixelRatio || 1;
+  cv.style.height = H + 'px'; cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+  const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
+  const xr = fzoom ? [-0.6, FM.L_n] : [-FM.xmax, FM.L_n], yr = fzoom ? [0, 0.2] : [0, FM.rmax];
+  const X = z => p.l + (z - xr[0]) / (xr[1] - xr[0]) * pw, Y = r => p.t + ph - (r - yr[0]) / (yr[1] - yr[0]) * ph;
+  const ink = cssv('--ink'), ink2 = cssv('--ink-2'), grid = cssv('--grid'), col = [cssv('--accent'), ink2, '#d9483b'];
+  g.save(); g.beginPath(); g.rect(p.l, p.t, pw, ph); g.clip();
+  for (const order of [1, 2, 0]) for (const l of e.traj[di].lines) {
+    if (l.f !== order) continue;
+    g.strokeStyle = col[l.f]; g.lineWidth = l.f === 0 ? 1.2 : 1; g.setLineDash(l.f === 1 ? [4, 3] : []);
+    g.beginPath(); l.z.forEach((z, i) => { i ? g.lineTo(X(z), Y(l.r[i])) : g.moveTo(X(z), Y(l.r[i])); }); g.stroke();
+  }
+  g.setLineDash([1, 3]); g.strokeStyle = ink; g.lineWidth = 1; g.beginPath(); g.moveTo(X(0), Y(FM.r_focus)); g.lineTo(X(FM.L_n), Y(FM.r_focus)); g.stroke();
+  g.setLineDash([]); g.strokeStyle = ink; g.lineWidth = 2; g.beginPath();
+  e.zn.forEach((z, i) => { const x = X(z - e.L_in), y = Y(e.rw[i]); i ? g.lineTo(x, y) : g.moveTo(x, y); }); g.stroke();
+  g.restore();
+  g.strokeStyle = grid; g.lineWidth = 1; g.strokeRect(p.l + .5, p.t + .5, pw - 1, ph - 1);
+  g.fillStyle = ink2; g.font = '12px ' + cssv('--font-body'); g.textBaseline = 'middle'; g.textAlign = 'right';
+  const ys = fzoom ? [0, 0.05, 0.1, 0.15, 0.2] : Array.from({ length: Math.floor(yr[1]) + 1 }, (_, i) => i);
+  for (const v of ys) g.fillText(String(v), p.l - 6, Y(v));
+  g.textAlign = 'center'; g.textBaseline = 'top';
+  const xs = fzoom ? [-0.5, 0, 0.5, 1, 1.5, 2] : Array.from({ length: Math.floor(FM.xmax) + 3 }, (_, i) => i - Math.floor(FM.xmax));
+  for (const v of xs) g.fillText(String(v).replace('-', '−'), X(v), p.t + ph + 4);
+  g.textAlign = 'right'; g.fillText('mm from throat entrance; radius in mm', p.l + pw, p.t + ph + 18);
+}
+function drawFTraj() {
+  const e = FE[fcur];
+  e.traj.forEach((t, di) => {
+    const n = t.lines.length, foc = t.lines.filter(l => l.f === 0).length, dep = t.lines.filter(l => l.f === 2).length;
+    const name = t.d_um < 0.5 ? '100 nm' : t.d_um < 5 ? '1 µm' : '10 µm';
+    $('#ftl' + di).textContent = `${name}: ${foc} of ${n} focused, ${dep} deposited`;
+    drawTraj($('#ft' + di), e, di);
+  });
+}
+function drawFP() {
+  const lx = FM.d_um.map(Math.log10), pts = a => a.map((v, i) => [lx[i], v]), ev = FE[fcur], fin = FE[FBEST].P;
+  chart($('#fpplot'), {
+    aria: 'Focused fraction against particle diameter: Case 10, selected design and best design',
+    x: [-1.03, 1.03], y: [0, 1.05], xTicks: [[-1, '0.1'], [-0.523, '0.3'], [0, '1'], [0.477, '3'], [1, '10']],
+    yTicks: [0, 0.25, 0.5, 0.75, 1].map(v => [v, String(v)]), xLabel: 'particle diameter, µm (log scale)',
+    lines: [{ pts: pts(FC.P), color: 'var(--ink-2)', dash: true }, { pts: pts(fin), color: 'var(--ink)', w: 5 }, { pts: pts(ev.P), color: 'var(--accent)' }],
+    nearest: x => { let k = 0; lx.forEach((v, i) => { if (Math.abs(v - x) < Math.abs(lx[k] - x)) k = i; }); return k; }, xOf: k => lx[k],
+    tip: k => [`${FM.d_um[k].toPrecision(3)} µm`, [['best of this run', fin[k].toFixed(3)], ['selected', ev.P[k].toFixed(3)], ['Case 10', FC.P[k].toFixed(3)]]],
+  });
+}
+function drawFScore() {
+  const n = FE.length, xt = [1]; for (let v = 10; v <= n; v += 10) xt.push(v);
+  const lo = Math.floor(Math.min(...FE.map(e => e.score)) * 2) / 2, hi = Math.ceil(Math.max(...FE.map(e => e.score)) * 2 + 0.2) / 2;
+  const yt = []; for (let v = lo; v <= hi; v += 0.5) yt.push([v, v.toFixed(1)]);
+  chart($('#fsplot'), {
+    aria: 'Score at every design tried', x: [0, n + 1], y: [lo, hi], xTicks: xt, yTicks: yt, xLabel: 'design tried (flow + adjoint)', cursor: fcur + 1,
+    lines: [{ pts: FE.map((e, i) => [i + 1, e.score, e.best]).filter(q => q[2]), color: 'var(--accent)' }],
+    dots: FE.map((e, i) => [i + 1, e.score, e.best, i === fcur]),
+    nearest: x => Math.max(0, Math.min(n - 1, Math.round(x) - 1)), xOf: k => k + 1,
+    tip: k => [`design ${k + 1}, ${FE[k].best ? 'new best' : 'trial step'}`, [['Score (paper\'s P)', FE[k].score.toFixed(3)], ['Score (counting)', FE[k].score_count.toFixed(3)], ['κ', FE[k].kappa.toFixed(3)], ['L_in, mm', FE[k].L_in.toFixed(2)], ['θ', FE[k].theta.toFixed(1) + '°']]],
+    onPick: k => fselect(k),
+  });
+}
+function drawFTable() {
+  const a = FC, e = FE[fcur], b = FE[FBEST], t = $('#fvtable');
+  t.replaceChildren(row('th', ['Variable', 'Case 10', 'Selected', 'Best']));
+  for (const [name, f] of [['L_in, mm', v => v.L_in.toFixed(2)], ['θ, degrees', v => v.theta.toFixed(1)], ['d_c, mm', v => v.dc.toFixed(3)], ['d_in, mm', v => v.din.toFixed(3)], ['κ', v => v.kappa.toFixed(3)], ['Score', v => v.score.toFixed(2)]])
+    t.append(row('td', [name, f(a), f(e), f(b)]));
+}
+function sweepChart(host, pts, o) {
+  chart(host, {
+    aria: o.aria, x: o.x, y: [3, 6], xTicks: o.xTicks, yTicks: [3, 4, 5, 6].map(v => [v, String(v)]), xLabel: o.xLabel,
+    lines: [{ pts: pts.map(q => [q[0], q[1]]), color: 'var(--accent)' }], dots: pts.map(q => [q[0], q[1], true, false]),
+    nearest: x => { let k = 0; pts.forEach((q, i) => { if (Math.abs(q[0] - x) < Math.abs(pts[k][0] - x)) k = i; }); return k; }, xOf: k => pts[k][0],
+    tip: k => [o.name(pts[k][0]), [['Score (paper\'s P)', pts[k][1].toFixed(2)], ['Score (counting)', pts[k][2].toFixed(2)]]],
+  });
+}
+function drawFSweeps() {
+  const S = FM.sweep, near = (a, b) => Math.abs(a - b) < 1e-6, srt = a => a.sort((p, q) => p[0] - q[0]);
+  sweepChart($('#fsw1'), srt(S.filter(s => near(s.beta, 0) && near(s.L_in, 5)).map(s => [s.theta, s.score, s.score_count])),
+    { aria: 'Score against inlet half-angle for straight cones', x: [15, 65], xTicks: [20, 30, 40, 50, 60], xLabel: 'inlet half-angle θ, degrees', name: v => `θ = ${v.toFixed(0)}°` });
+  sweepChart($('#fsw2'), srt(S.filter(s => near(s.theta, 20) && near(s.L_in, 5)).map(s => [s.kappa, s.score, s.score_count])),
+    { aria: 'Score against mid-length ratio', x: [0.15, 0.85], xTicks: [0.2, 0.35, 0.5, 0.65, 0.8], xLabel: 'κ (0.5 = straight; smaller = concave)', name: v => `κ = ${v.toFixed(2)}` });
+  sweepChart($('#fsw3'), srt(S.filter(s => near(s.beta, 0) && near(s.theta, 20)).map(s => [s.L_in, s.score, s.score_count])),
+    { aria: 'Score against inlet length for straight cones', x: [0, 21], xTicks: [1, 5, 10, 15, 20], xLabel: 'inlet length L_in, mm', name: v => `L_in = ${v} mm` });
+}
+function drawFStatic() {
+  const V = FM.verify, st = $('#fstats'); st.replaceChildren();
+  const R = FS ? FS.runs : null, top = R ? R[R.length - 1] : null;
+  for (const [label, value, sub] of [
+    ['Score, fine mesh', `${V.case10_fine.score.toFixed(2)} → ${(top ? top.fine : V.opt_fine.score).toFixed(2)}`, 'Case 10 → best design found, paper\'s P'],
+    ['Best design', top ? `${top.theta.toFixed(0)}°, ${top.L_in.toFixed(1)} mm, κ ${top.kappa.toFixed(2)}` : '', 'Case 10: 20°, 5.0 mm, κ 0.50 (straight)'],
+    ['Within the paper\'s range (θ ≥ 20°)', R ? `${Math.max(R[1].fine, R[2].fine).toFixed(2)}` : '', 'best fine-mesh Score, BO then gradient'],
+    ['Paper\'s best (Case 10)', 'about 5.85', `read from its Fig. 7; this model gives ${V.case10_fine.score.toFixed(2)} for the same nozzle`]]) {
+    const el = document.createElement('div'); el.className = 'card stat';
+    for (const [cls, txt] of [['label', label], ['value num', value], ['sub', sub]]) { const d = document.createElement('div'); d.className = cls; d.textContent = txt; el.append(d); }
+    st.append(el);
+  }
+  if (R) {
+    const rt = $('#fruns'); rt.replaceChildren(row('th', ['Run', 'θ', 'L_in, mm', 'κ', 'Score, fine mesh', 'Cost']));
+    for (const r of R) rt.append(row('td', [r.name, r.theta.toFixed(1) + '°', r.L_in.toFixed(1), r.kappa.toFixed(2), r.fine.toFixed(2), r.cost]));
+    const P = FS.pts, sc = (host, key, o) => chart(host, {
+      aria: o.aria, x: o.x, y: [2, 6.2], xTicks: o.xTicks, yTicks: [2, 3, 4, 5, 6].map(v => [v, String(v)]), xLabel: o.xLabel, lines: [],
+      dots: P.map(q => [q[key], q.score, q.stage === 'bo', false]),
+      nearest: x => { let k = 0; P.forEach((q, i) => { if (Math.abs(q[key] - x) < Math.abs(P[k][key] - x)) k = i; }); return k; }, xOf: k => P[k][key],
+      tip: k => [`design ${P[k].n}: ${P[k].stage === 'bo' ? 'chosen by BO' : P[k].stage === 'space' ? 'space-filling' : 'known design'}`, [['Score', P[k].score.toFixed(2)], ['θ', P[k].theta.toFixed(1) + '°'], ['L_in, mm', P[k].L_in.toFixed(1)], ['κ', P[k].kappa.toFixed(2)]]],
+    });
+    sc($('#fbo1'), 'theta', { aria: 'Score of every searched design against inlet half-angle', x: [3, 60], xTicks: [5, 10, 20, 30, 40, 50, 58], xLabel: 'inlet half-angle θ, degrees' });
+    sc($('#fbo2'), 'kappa', { aria: 'Score of every searched design against mid-length ratio', x: [0.18, 0.8], xTicks: [0.2, 0.35, 0.5, 0.65, 0.8], xLabel: 'κ (0.5 = straight; smaller = concave)' });
+    sc($('#fbo3'), 'L_in', { aria: 'Score of every searched design against inlet length', x: [0, 21], xTicks: [1, 5, 10, 15, 20], xLabel: 'inlet length L_in, mm' });
+  }
+  $('#framp').style.background = `linear-gradient(90deg, ${ramp().join(',')})`;
+  drawFSweeps();
+}
+function drawFReadout() {
+  const ev = FE[fcur], r = $('#freadout'); r.replaceChildren();
+  const add = (k, v) => { const s = document.createElement('span'); const a = document.createElement('span'); a.className = 'k'; a.textContent = k; const b = document.createElement('span'); b.className = 'num'; b.textContent = v; s.append(a, b); r.append(s); };
+  add('Design', `${fcur + 1} of ${FE.length}`);
+  const p = document.createElement('span'); p.className = 'pill ' + (ev.best ? 'acc' : 'trial'); p.textContent = ev.best ? 'new best' : 'trial step'; r.append(p);
+  add('Score', ev.score.toFixed(3)); add('L_in', ev.L_in.toFixed(2) + ' mm'); add('θ', ev.theta.toFixed(1) + '°'); add('κ', ev.kappa.toFixed(3));
+}
+function frender() { drawFReadout(); drawFTraj(); drawNField($('#ff'), fFieldOf(FE[fcur]), fFieldOf(FC), fGeo()); drawFP(); drawFScore(); drawFTable(); }
+function fselect(k) { fcur = Math.max(0, Math.min(FE.length - 1, k)); $('#fslider').value = fcur + 1; frender(); }
+function fstop() { clearInterval(ftimer); ftimer = null; $('#fplay').textContent = 'Play'; }
+function fplay() {
+  if (ftimer) return fstop();
+  if (fcur >= FE.length - 1) fselect(0);
+  $('#fplay').textContent = 'Pause';
+  ftimer = setInterval(() => { if (fcur >= FE.length - 1) return fstop(); fselect(fcur + 1); }, 350);
+}
+function setZoom(z) { fzoom = z; $('#fzfull').setAttribute('aria-pressed', !z); $('#fzthroat').setAttribute('aria-pressed', z); drawFTraj(); }
+function setRun(i) {
+  fstop(); frun = FRUNS[i] ? i : 0; FE = FRUNS[frun].E; FBEST = FRUNS[frun].i_best;
+  $('#frun0').setAttribute('aria-pressed', frun === 0); $('#frun1').setAttribute('aria-pressed', frun === 1);
+  $('#fslider').max = FE.length; fselect(FBEST);
+}
+const opt = u => fetch(u).then(r => r.json()).catch(() => null);
+Promise.all([fetch('family_gradient_theta20.json').then(r => r.json()), opt('family_bo_theta5.json'), opt('family_search.json')]).then(([d, d2, sr]) => {
+  let E0; [FM, ...E0] = d; FRUNS = [{ E: E0, i_best: FM.i_best }]; FC = E0[0]; FE = E0;
+  if (d2) { const [m2, ...E1] = d2; FRUNS.push({ E: E1, i_best: m2.i_best }); } else { $('#frun1').hidden = true; }
+  if (sr) { const [h, ...pts] = sr; FS = { runs: h.runs, pts }; }
+  const ALL = FRUNS.flatMap(r => r.E);
+  FM.xmax = Math.ceil(Math.max(...ALL.map(e => e.L_in)));
+  FM.rmax = Math.ceil(Math.max(...ALL.map(e => e.rw[0])) * 5 + 0.5) / 5;
+  const sl = $('#fslider'); sl.max = FE.length;
+  sl.addEventListener('input', () => { fstop(); fselect(sl.value - 1); });
+  $('#fprev').addEventListener('click', () => { fstop(); fselect(fcur - 1); });
+  $('#fnext').addEventListener('click', () => { fstop(); fselect(fcur + 1); });
+  $('#fplay').addEventListener('click', fplay);
+  $('#fzfull').addEventListener('click', () => setZoom(false)); $('#fzthroat').addEventListener('click', () => setZoom(true));
+  $('#ff').addEventListener('pointermove', nFieldHover); $('#ff').addEventListener('pointerleave', hideTip);
+  $('#frun0').addEventListener('click', () => setRun(0)); $('#frun1').addEventListener('click', () => setRun(1));
+  drawFStatic(); setRun(FRUNS.length - 1);
+  let rt; new ResizeObserver(() => { clearTimeout(rt); rt = setTimeout(() => { drawFStatic(); frender(); }, 80); }).observe($('#family'));
+  const retheme = () => { drawFStatic(); frender(); };
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', retheme);
+  new MutationObserver(retheme).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+}).catch(e => { $('#ferr').textContent = 'Could not load the run data (family_gradient_theta20.json): ' + e.message; });
+
+/* ---------- tabs (hash-routed: #nozzle, #pipe) ---------- */
+const TABS = ['family', 'nozzle', 'pipe'];
+function showTab(name) {
+  if (!TABS.includes(name)) name = 'family';
+  for (const n of TABS) { $('#' + n).hidden = n !== name; $('#tab-' + n).setAttribute('aria-selected', n === name); }
+  if (name !== 'family') fstop(); if (name !== 'nozzle') nstop(); if (name !== 'pipe') stop();
+}
+for (const n of TABS) $('#tab-' + n).addEventListener('click', () => { showTab(n); try { history.replaceState(null, '', '#' + n); } catch (e) { location.hash = n; } });
+addEventListener('hashchange', () => showTab(location.hash.slice(1)));
+showTab(location.hash.slice(1));
+</script>
+<script>
+function typeset() { if (!window.katex) return; document.querySelectorAll('[data-tex]').forEach(el => { try { katex.render('\\displaystyle ' + el.dataset.tex, el, { throwOnError: false }); } catch (e) {} }); }
+</script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js" onload="typeset()"></script>
+</body>
+</html>
